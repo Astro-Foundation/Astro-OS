@@ -1,0 +1,23 @@
+#!/usr/bin/env python3
+"""Summarize Linux ABI gaps from an AstroOS serial log."""
+import collections
+import re
+import sys
+
+if len(sys.argv) != 2:
+    print(f"usage: {sys.argv[0]} SERIAL_LOG", file=sys.stderr)
+    raise SystemExit(2)
+try:
+    with open(sys.argv[1], encoding="utf-8", errors="replace") as stream:
+        log = stream.read()
+except OSError as exc:
+    print(f"cannot read {sys.argv[1]}: {exc}", file=sys.stderr)
+    raise SystemExit(2)
+counts = collections.Counter(re.findall(r"Syscall:Unknown[^\n]*?nr=(\d+)", log))
+if not counts:
+    print("No unknown syscalls recorded (this does not mean full Linux compatibility).")
+else:
+    print("Unknown Linux syscall numbers (most frequent first):")
+    for number, count in counts.most_common():
+        print(f"  {number:>4}: {count}")
+    print("Map numbers with: ausyscall --dump | grep -E '^[[:space:]]*NUMBER[[:space:]]'")

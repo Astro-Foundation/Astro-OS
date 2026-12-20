@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+if (($# != 1)); then echo "usage: tools/amod-install source.c|source.rs|module.amod" >&2; exit 2; fi
+src="$1"
+if [[ "$src" == *.amod ]]; then pkg="$src"; else pkg="$(./tools/amod-build "$src")"; fi
+mkdir -p initramfs/lib/modules
+install -m 0644 "$pkg" "initramfs/lib/modules/$(basename "$pkg")"
+echo "installed $(basename "$pkg") into initramfs/lib/modules (loaded on next boot)"

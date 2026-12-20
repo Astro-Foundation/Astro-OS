@@ -1,0 +1,21 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+if (($# < 1 || $# > 2)); then echo "usage: tools/amod-build source.c|source.rs [module-name]" >&2; exit 2; fi
+src="$1"; name="${2:-$(basename "$src")}"; name="${name%.*}"
+out="target/modules/$name.so"; pkg="target/modules/$name.amod"
+mkdir -p target/modules
+case "$src" in
+  *.c)
+    "${CC:-gcc}" -std=c11 -O2 -ffreestanding -fPIC -fno-stack-protector -fno-builtin \
+      -fvisibility=hidden -nostdlib -shared -Wl,-Bsymbolic -Wl,-z,notext \
+      -Wl,--build-id=none -I modules/include "$src" -o "$out" ;;
+  *.rs)
+    tmp="target/modules/$name.o"
+    rustc --target x86_64-unknown-none --crate-type lib --emit=obj -C opt-level=2 \
+      -C panic=abort -C relocation-model=pic "$src" -o "$tmp"
+    "${LD:-ld}" -shared -Bsymbolic -z notext --build-id=none -o "$out" "$tmp" ;;
+  *) echo "supported sources are C (.c) and Rust (.rs)" >&2; exit 2 ;;
+esac
+./tools/amod-pack.py "$out" "$pkg" "$name"
+echo "$pkg"

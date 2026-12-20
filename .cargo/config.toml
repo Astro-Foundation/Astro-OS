@@ -1,0 +1,9 @@
+[build]
+target = "x86_64-unknown-none"
+# static, non-PIE executable (Limine needs ET_EXEC here), and frame pointers so
+# the panic screen can walk the stack.
+rustflags = [
+  "-C", "relocation-model=static",
+  "-C", "link-arg=-no-pie",
+  "-C", "force-frame-pointers=yes",
+]

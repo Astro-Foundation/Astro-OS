@@ -1,0 +1,6 @@
+/target
+/iso_root
+/limine
+*.iso
+/disk.img
+/disk2.img

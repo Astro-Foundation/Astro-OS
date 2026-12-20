@@ -1,0 +1,30 @@
+[package]
+name = "astro_os"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+limine = "=0.5.0"
+spin = "0.9"
+# no_std symbol demangler for backtraces (handles legacy and v0 mangling)
+rustc-demangle = { version = "0.1", default-features = false }
+
+[features]
+default = []
+# Shows log_debug! output.
+debug-logs = []
+# Boot, report PASS/FAIL through QEMU's isa-debug-exit device and exit (see test.sh).
+test-harness = []
+
+[profile.dev]
+panic = "abort"
+opt-level = 0
+debug = true
+
+[profile.release]
+panic = "abort"
+opt-level = 2
+lto = false
+debug = false
+# Keep the symbol table: run.sh extracts it for backtraces.
+strip = "debuginfo"

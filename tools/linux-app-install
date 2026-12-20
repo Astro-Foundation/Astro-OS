@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+# Stage an x86-64 Linux ELF and its interpreter/shared libraries in initramfs.
+set -euo pipefail
+if [ "$#" -lt 1 ] || [ "$#" -gt 2 ]; then
+    echo "usage: $0 LINUX_ELF [INITRAMFS_ROOT]" >&2
+    exit 2
+fi
+binary="$(realpath "$1")"
+root="${2:-initramfs}"
+command -v readelf >/dev/null || { echo "readelf is required" >&2; exit 2; }
+mkdir -p "$root/bin"
+install -m 0755 "$binary" "$root/bin/$(basename "$binary")"
+interpreter="$(readelf -l "$binary" | sed -n 's/.*Requesting program interpreter: \\([^]]*\\)].*/\\1/p')"
+if [ -n "$interpreter" ]; then
+    [ -f "$interpreter" ] || { echo "missing ELF interpreter: $interpreter" >&2; exit 1; }
+    mkdir -p "$root$(dirname "$interpreter")"
+    install -m 0755 "$interpreter" "$root$interpreter"
+fi
+if readelf -d "$binary" 2>/dev/null | grep -q '(NEEDED)'; then
+    command -v ldd >/dev/null || { echo "ldd is required for shared-library dependencies" >&2; exit 2; }
+    while IFS= read -r library; do
+        [ -f "$library" ] || { echo "unresolved shared library: $library" >&2; exit 1; }
+        mkdir -p "$root$(dirname "$library")"
+        install -m 0755 "$library" "$root$library"
+    done < <(ldd "$binary" | sed -n 's/.*=> \\(\\/[^ ]*\\).*/\\1/p; s/^\\([[:space:]]*\\)\\(\\/[^ ]*\\)[[:space:]]*(.*/\\2/p' | sort -u)
+fi
+echo "staged /bin/$(basename "$binary") under $root"
