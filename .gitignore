@@ -1,6 +1,28 @@
+# Build output
 /target
 /iso_root
 /limine
 *.iso
-/disk.img
-/disk2.img
+
+# Scratch disk images created by run.sh
+*.img
+
+# Packaged copies of the project, downloads and other archives
+*.tar
+*.tar.xz
+*.tar.gz
+*.tar.bz2
+*.tgz
+*.zip
+*.part
+
+# Logs (QEMU serial logs, boot captures)
+*.log
+
+# Editors and OS files
+.vscode/
+.idea/
+*.swp
+*~
+.DS_Store
+Thumbs.db
