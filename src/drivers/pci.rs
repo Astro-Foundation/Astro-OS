@@ -2,6 +2,7 @@
 
 //! Shared PCI configuration-space access, device enumeration and ID tables.
 
+use crate::sync::IrqMutex;
 use alloc::vec::Vec;
 
 const CONFIG_ADDRESS: u16 = 0xCF8;
@@ -161,8 +162,10 @@ fn probe(address: PciAddress) -> Option<PciDevice> {
     })
 }
 
-/// Walks every bus/device/function and returns all present devices.
-pub fn enumerate() -> Vec<PciDevice> {
+/// Walks every bus/device/function through port I/O and returns all present
+/// devices. This is the slow path: callers should use [`enumerate`], which is
+/// served from the cache below.
+fn scan() -> Vec<PciDevice> {
     let mut found = Vec::new();
     for bus in 0u16..256 {
         for device in 0u8..32 {
@@ -189,24 +192,66 @@ pub fn enumerate() -> Vec<PciDevice> {
     found
 }
 
+/// Result of the last bus walk. Vendor/device/class registers are read-only, so
+/// the list only goes stale if the topology changes (hotplug); call [`rescan`]
+/// after such an event.
+static CACHE: IrqMutex<Option<Vec<PciDevice>>> = IrqMutex::new(None);
+
+/// Runs `f` over the cached device list, walking the bus first if nothing has
+/// been cached yet. `f` runs with the cache lock held (interrupts off), so it
+/// must be short and must not call back into this module.
+fn with_devices<R>(f: impl FnOnce(&[PciDevice]) -> R) -> R {
+    {
+        let guard = CACHE.lock();
+        if let Some(devices) = guard.as_ref() {
+            return f(devices);
+        }
+    }
+    // Walk the bus without the lock held: it takes thousands of port accesses.
+    let fresh = scan();
+    let mut guard = CACHE.lock();
+    f(guard.get_or_insert(fresh))
+}
+
+/// Walks the bus again, replaces the cache and returns the new device list.
+pub fn rescan() -> Vec<PciDevice> {
+    let fresh = scan();
+    *CACHE.lock() = Some(fresh.clone());
+    fresh
+}
+
+/// All present devices (cached; see [`rescan`]).
+pub fn enumerate() -> Vec<PciDevice> {
+    with_devices(|devices| devices.to_vec())
+}
+
 pub fn find(vendor_id: u16, device_id: u16) -> Option<PciDevice> {
-    enumerate()
-        .into_iter()
-        .find(|d| d.vendor_id == vendor_id && d.device_id == device_id)
+    with_devices(|devices| {
+        devices
+            .iter()
+            .find(|d| d.vendor_id == vendor_id && d.device_id == device_id)
+            .copied()
+    })
 }
 
 pub fn find_all(vendor_id: u16, device_ids: &[u16]) -> Vec<PciDevice> {
-    enumerate()
-        .into_iter()
-        .filter(|d| d.vendor_id == vendor_id && device_ids.contains(&d.device_id))
-        .collect()
+    with_devices(|devices| {
+        devices
+            .iter()
+            .filter(|d| d.vendor_id == vendor_id && device_ids.contains(&d.device_id))
+            .copied()
+            .collect()
+    })
 }
 
 pub fn find_class(class: u8, subclass: u8) -> Vec<PciDevice> {
-    enumerate()
-        .into_iter()
-        .filter(|d| d.class == class && d.subclass == subclass)
-        .collect()
+    with_devices(|devices| {
+        devices
+            .iter()
+            .filter(|d| d.class == class && d.subclass == subclass)
+            .copied()
+            .collect()
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -365,7 +410,8 @@ pub fn class_name(class: u8, subclass: u8) -> &'static str {
 
 /// Logs every PCI function found, with vendor, device and class names.
 pub fn init() {
-    let devices = enumerate();
+    // Always walk the bus here: this is the authoritative scan that fills the cache.
+    let devices = rescan();
     for d in &devices {
         let device = device_name(d.vendor_id, d.device_id).unwrap_or(class_name(d.class, d.subclass));
         crate::log_ok!(

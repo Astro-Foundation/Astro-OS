@@ -119,6 +119,20 @@ pub fn register_display(
     true
 }
 
+/// Withdraws the display driver registered under `name`. Used by the module
+/// loader to undo a registration when the module that made it fails to
+/// initialise and its code is about to be unmapped. Returns true if a driver
+/// of that name was registered.
+pub fn unregister_display(name: &str) -> bool {
+    let mut slot = DISPLAY.lock();
+    if slot.as_ref().is_some_and(|d| d.name == name) {
+        *slot = None;
+        true
+    } else {
+        false
+    }
+}
+
 /// Name of the registered display driver, if any.
 pub fn display_name() -> Option<String> {
     DISPLAY.lock().as_ref().map(|d| d.name.clone())

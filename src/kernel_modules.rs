@@ -2,6 +2,7 @@
 use crate::drivers::pci::{self, PciAddress};
 use alloc::{string::String, vec::Vec};
 use core::{
+    ffi::c_void,
     mem::size_of,
     ptr,
     sync::atomic::{AtomicU64, Ordering},
@@ -54,6 +55,25 @@ pub struct Api {
         u32,
         extern "C" fn(u32, u32, *mut crate::framebuffer::ModeInfo) -> bool,
     ) -> bool,
+    /// Like `pci_register`, but `probe` also receives `ctx`, so a driver does
+    /// not need globals to find its own state.
+    pub pci_register_ctx: extern "C" fn(
+        u16,
+        u16,
+        extern "C" fn(PciAddressC, *mut c_void) -> bool,
+        *mut c_void,
+    ) -> usize,
+    /// Like `pci_register_class`, with a context pointer.
+    pub pci_register_class_ctx: extern "C" fn(
+        u8,
+        u8,
+        extern "C" fn(PciAddressC, *mut c_void) -> bool,
+        *mut c_void,
+    ) -> usize,
+    /// Reports an unrecoverable module error (message, length) and stops the
+    /// kernel with a panic screen. Module code cannot be unwound, so this is
+    /// what a module's `#[panic_handler]` should call.
+    pub panic: extern "C" fn(*const u8, usize) -> !,
 }
 struct Loaded {
     name: String,
@@ -62,6 +82,9 @@ struct Loaded {
 }
 static LOADED: Mutex<Vec<Loaded>> = Mutex::new(Vec::new());
 static NEXT_SLOT: AtomicU64 = AtomicU64::new(0);
+/// Display driver registered by the module that is being initialised right now,
+/// so a failed `init` can withdraw it before the module's code is unmapped.
+static PENDING_DISPLAY: Mutex<Option<String>> = Mutex::new(None);
 static API: Api = Api {
     abi_version: ABI,
     struct_size: size_of::<Api>() as u32,
@@ -76,6 +99,9 @@ static API: Api = Api {
     dma_alloc: api_dma_alloc,
     dma_free: api_dma_free,
     display_register: api_display_register,
+    pci_register_ctx: api_pci_register_ctx,
+    pci_register_class_ctx: api_pci_register_class_ctx,
+    panic: api_panic,
 };
 
 #[repr(C)]
@@ -183,39 +209,63 @@ extern "C" fn api_pci_write(a: PciAddressC, o: u8, v: u32) {
 extern "C" fn api_pci_enable(a: PciAddressC, io: bool, mem: bool, bm: bool) {
     pci::enable_device(pci_addr(a), io, mem, bm)
 }
+fn to_c(d: &pci::PciDevice) -> PciAddressC {
+    PciAddressC {
+        bus: d.address.bus,
+        device: d.address.device,
+        function: d.address.function,
+        _reserved: 0,
+    }
+}
+/// Offers each device to `probe` and counts the ones it claims. The device list
+/// is an owned snapshot, so no PCI lock is held while module code runs.
+fn offer(devices: Vec<pci::PciDevice>, mut probe: impl FnMut(PciAddressC) -> bool) -> usize {
+    let mut claimed = 0;
+    for d in &devices {
+        if probe(to_c(d)) {
+            claimed += 1;
+        }
+    }
+    claimed
+}
 extern "C" fn api_pci_register(
     vendor: u16,
     device: u16,
     probe: extern "C" fn(PciAddressC) -> bool,
 ) -> usize {
-    pci::find_all(vendor, &[device])
-        .into_iter()
-        .filter(|d| {
-            probe(PciAddressC {
-                bus: d.address.bus,
-                device: d.address.device,
-                function: d.address.function,
-                _reserved: 0,
-            })
-        })
-        .count()
+    offer(pci::find_all(vendor, &[device]), |a| probe(a))
 }
 extern "C" fn api_pci_register_class(
     class: u8,
     subclass: u8,
     probe: extern "C" fn(PciAddressC) -> bool,
 ) -> usize {
-    pci::find_class(class, subclass)
-        .into_iter()
-        .filter(|d| {
-            probe(PciAddressC {
-                bus: d.address.bus,
-                device: d.address.device,
-                function: d.address.function,
-                _reserved: 0,
-            })
-        })
-        .count()
+    offer(pci::find_class(class, subclass), |a| probe(a))
+}
+extern "C" fn api_pci_register_ctx(
+    vendor: u16,
+    device: u16,
+    probe: extern "C" fn(PciAddressC, *mut c_void) -> bool,
+    ctx: *mut c_void,
+) -> usize {
+    offer(pci::find_all(vendor, &[device]), |a| probe(a, ctx))
+}
+extern "C" fn api_pci_register_class_ctx(
+    class: u8,
+    subclass: u8,
+    probe: extern "C" fn(PciAddressC, *mut c_void) -> bool,
+    ctx: *mut c_void,
+) -> usize {
+    offer(pci::find_class(class, subclass), |a| probe(a, ctx))
+}
+extern "C" fn api_panic(msg: *const u8, len: usize) -> ! {
+    let text = if msg.is_null() || len > 512 {
+        "<no message>"
+    } else {
+        core::str::from_utf8(unsafe { core::slice::from_raw_parts(msg, len) })
+            .unwrap_or("<message is not valid UTF-8>")
+    };
+    panic!("kernel module panicked: {}", text)
 }
 extern "C" fn api_map_mmio(p: u64, n: u64) -> *mut u8 {
     crate::vmm::map_mmio(p, n)
@@ -252,7 +302,44 @@ extern "C" fn api_display_register(
     let Ok(name) = core::str::from_utf8(bytes) else {
         return false;
     };
-    crate::framebuffer::register_display(name, fb_phys, fb_size, max_width, max_height, set_mode)
+    let registered =
+        crate::framebuffer::register_display(name, fb_phys, fb_size, max_width, max_height, set_mode);
+    if registered {
+        *PENDING_DISPLAY.lock() = Some(String::from(name));
+    }
+    registered
+}
+
+/// Owns the physical frames and virtual mappings of a module image while it is
+/// being loaded. Unless `commit` is called, dropping it unmaps the pages and
+/// returns the frames to the allocator, so every early `?` return in
+/// `map_image` cleans up after itself.
+struct ImageGuard {
+    slot: u64,
+    /// (virtual address, physical frame, final protection)
+    pages: Vec<(u64, u64, u64)>,
+    armed: bool,
+}
+impl ImageGuard {
+    fn commit(&mut self) {
+        self.armed = false;
+    }
+}
+impl Drop for ImageGuard {
+    fn drop(&mut self) {
+        if !self.armed {
+            return;
+        }
+        for &(va, phys, _) in &self.pages {
+            // The frame is freed from our own record, not from what the page
+            // table says: a page that was allocated but never mapped must be
+            // returned too.
+            let _ = crate::vmm::unmap_page(va);
+            crate::pmm::free_frame(phys);
+        }
+        // Loads are sequential, so the slot can be reused if nothing else took one.
+        let _ = NEXT_SLOT.compare_exchange(self.slot + 1, self.slot, Ordering::Relaxed, Ordering::Relaxed);
+    }
 }
 
 fn map_image(elf: &[u8], entry: u64, name: &str) -> Result<Loaded, &'static str> {
@@ -304,14 +391,19 @@ fn map_image(elf: &[u8], entry: u64, name: &str) -> Result<Loaded, &'static str>
     if phdrs.is_empty() || max <= min || max - min > MAX_IMAGE || !entry_exec {
         return Err("invalid module image layout or entry point");
     }
+    *PENDING_DISPLAY.lock() = None;
     let slot = NEXT_SLOT.fetch_add(1, Ordering::Relaxed);
+    let mut image = ImageGuard {
+        slot,
+        pages: Vec::new(),
+        armed: true,
+    };
     let base = SLOT_BASE
         .checked_add(
             slot.checked_mul(SLOT_STRIDE)
                 .ok_or("module address overflow")?,
         )
         .ok_or("module address overflow")?;
-    let mut protections = Vec::new();
     for p in &phdrs {
         let start = p.vaddr & !4095;
         let end = p
@@ -330,9 +422,10 @@ fn map_image(elf: &[u8], entry: u64, name: &str) -> Result<Loaded, &'static str>
         let mut va = base + (start - min);
         while va < base + (end - min) {
             let phys = crate::pmm::alloc_frame_zeroed().ok_or("out of physical memory")?;
+            // Record the frame before mapping it so the guard always owns it.
+            image.pages.push((va, phys, flags));
             // Populate and relocate with writable NX mappings first.
             crate::vmm::map_page(va, phys, crate::vmm::KERNEL_RW);
-            protections.push((va, phys, flags));
             va += 4096
         }
     }
@@ -407,7 +500,7 @@ fn map_image(elf: &[u8], entry: u64, name: &str) -> Result<Loaded, &'static str>
             }
         }
     }
-    for (va, phys, flags) in protections {
+    for &(va, phys, flags) in &image.pages {
         crate::vmm::map_page(va, phys, flags);
     }
     let entry_addr = base + (entry - min);
@@ -415,8 +508,15 @@ fn map_image(elf: &[u8], entry: u64, name: &str) -> Result<Loaded, &'static str>
         unsafe { core::mem::transmute(entry_addr as usize) };
     let status = init(&API);
     if status != 0 {
+        // The module's code is about to be unmapped: withdraw anything it
+        // registered that would keep pointing into it.
+        if let Some(name) = PENDING_DISPLAY.lock().take() {
+            crate::framebuffer::unregister_display(&name);
+        }
         return Err("module init returned an error");
     }
+    *PENDING_DISPLAY.lock() = None;
+    image.commit();
     Ok(Loaded {
         name: String::from(name),
         base,

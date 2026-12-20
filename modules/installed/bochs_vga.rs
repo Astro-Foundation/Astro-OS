@@ -13,46 +13,11 @@
 #![no_main]
 
 use core::arch::asm;
-use core::panic::PanicInfo;
 use core::sync::atomic::{AtomicU64, Ordering};
 
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct PciAddress {
-    bus: u8,
-    device: u8,
-    function: u8,
-    _reserved: u8,
-}
-
-#[repr(C)]
-pub struct ModeInfo {
-    width: u32,
-    height: u32,
-    pitch: u32,
-    bpp: u32,
-}
-
-type SetModeFn = extern "C" fn(u32, u32, *mut ModeInfo) -> bool;
-
-/// Must match `kernel_modules::Api` field for field.
-#[repr(C)]
-pub struct Api {
-    abi_version: u32,
-    struct_size: u32,
-    log: extern "C" fn(u8, *const u8, usize),
-    pci_find: extern "C" fn(u16, u16, *mut PciAddress) -> bool,
-    pci_read32: extern "C" fn(PciAddress, u8) -> u32,
-    pci_write32: extern "C" fn(PciAddress, u8, u32),
-    pci_enable: extern "C" fn(PciAddress, bool, bool, bool),
-    pci_register: extern "C" fn(u16, u16, extern "C" fn(PciAddress) -> bool) -> usize,
-    pci_register_class: extern "C" fn(u8, u8, extern "C" fn(PciAddress) -> bool) -> usize,
-    map_mmio: extern "C" fn(u64, u64) -> *mut u8,
-    dma_alloc: extern "C" fn(usize, *mut u64) -> *mut u8,
-    dma_free: extern "C" fn(u64, usize),
-    display_register:
-        extern "C" fn(*const u8, usize, u64, u64, u32, u32, SetModeFn) -> bool,
-}
+// PciAddress, ModeInfo, SetModeFn, Api and the panic reporter come from the shared
+// header, so this module can no longer drift from the kernel's API table.
+include!("../include/astro_module.rs");
 
 const LOG_OK: u8 = 1;
 const LOG_FAIL: u8 = 2;
@@ -87,12 +52,9 @@ const MAX_HEIGHT: u32 = 4096;
 static NAME: &[u8] = b"bochs-vga";
 static VRAM_BYTES: AtomicU64 = AtomicU64::new(0);
 
-#[panic_handler]
-fn panic(_: &PanicInfo) -> ! {
-    loop {
-        core::hint::spin_loop();
-    }
-}
+// Reports the panic message to the kernel (panic screen) instead of spinning
+// silently; `astro_set_api` is called first thing in `astro_module_init`.
+astro_panic_handler!();
 
 unsafe fn outw(port: u16, value: u16) {
     asm!("out dx, ax", in("dx") port, in("ax") value, options(nomem, nostack, preserves_flags));
@@ -250,7 +212,8 @@ pub extern "C" fn astro_module_init(api: *const Api) -> i32 {
     let Some(api) = (unsafe { api.as_ref() }) else {
         return -1;
     };
-    if (api.struct_size as usize) < core::mem::size_of::<Api>() {
+    astro_set_api(api);
+    if !api.has_display_register() {
         Msg::start()
             .s("bochs_vga: kernel module API has no display_register; module not started")
             .send(api, LOG_FAIL);
@@ -261,7 +224,7 @@ pub extern "C" fn astro_module_init(api: *const Api) -> i32 {
         bus: 0,
         device: 0,
         function: 0,
-        _reserved: 0,
+        reserved: 0,
     };
     if !(api.pci_find)(VENDOR_QEMU, DEVICE_STDVGA, &mut address) {
         Msg::start()

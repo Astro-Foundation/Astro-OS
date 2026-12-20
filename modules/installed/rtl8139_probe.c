@@ -1,8 +1,15 @@
 #include "astro_module.h"
 
-static const astro_module_api *kernel;
+/* Per-module state, handed to the probe through the registration's ctx pointer
+ * instead of living in a file-level pointer the probe has to reach for. */
+typedef struct {
+    const astro_module_api *api;
+} rtl8139_state;
 
-static bool bind_rtl8139(astro_pci_address address) {
+static rtl8139_state state;
+
+static bool bind_rtl8139(astro_pci_address address, void *ctx) {
+    const astro_module_api *kernel = ((rtl8139_state *)ctx)->api;
     uint32_t identity = kernel->pci_read32(address, 0x00);
     uint32_t bar0 = kernel->pci_read32(address, 0x10);
     if ((uint16_t)identity != 0x10ec || (uint16_t)(identity >> 16) != 0x8139 ||
@@ -16,8 +23,8 @@ static bool bind_rtl8139(astro_pci_address address) {
 
 int astro_module_init(const astro_module_api *api) {
     if (!api || api->abi_version != ASTRO_MODULE_ABI ||
-        api->struct_size < sizeof(*api)) return -1;
-    kernel = api;
-    (void)api->pci_register(0x10ec, 0x8139, bind_rtl8139);
+        !ASTRO_API_HAS(api, pci_register_ctx)) return -1;
+    state.api = api;
+    (void)api->pci_register_ctx(0x10ec, 0x8139, bind_rtl8139, &state);
     return 0;
 }
