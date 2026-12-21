@@ -56,6 +56,11 @@ struct Mount {
 }
 static MOUNTS: IrqMutex<Vec<Mount>> = IrqMutex::new(Vec::new());
 static SYMLINKS: IrqMutex<Vec<(String, String)>> = IrqMutex::new(Vec::new());
+/// Text of `/proc/mounts`, rebuilt whenever the mount table changes. procfs is
+/// read while `MOUNTS` is already held (stat, read_at, ...), so building the text
+/// from `MOUNTS` on demand would lock it twice and hang the machine with
+/// interrupts off.
+static MOUNTS_TEXT: IrqMutex<String> = IrqMutex::new(String::new());
 const MAX_READ_ALL: usize = 16 * 1024 * 1024;
 
 fn normalize(path: &str) -> Result<String, FsError> {
@@ -261,6 +266,7 @@ pub fn init() {
             source_device: None,
         });
     }
+    publish_mounts_text(&mounts);
 }
 
 /// Mounts the first FAT32 volume found on any block device at `/disk`
@@ -321,6 +327,7 @@ fn mount_virtual(prefix: &str, fs: Filesystem) -> Result<(), FsError> {
         fs,
         source_device: None,
     });
+    publish_mounts_text(&mounts);
     Ok(())
 }
 
@@ -774,6 +781,7 @@ fn mount_fat32_inner(
         fs: Filesystem::Fat32(fs),
         source_device: source_device.map(String::from),
     });
+    publish_mounts_text(&mounts);
     Ok(())
 }
 
@@ -786,10 +794,15 @@ pub fn mountpoint_for_device(device_name: &str) -> Option<String> {
 }
 
 /// `/proc/mounts` in the Linux format: device, mount point, type, options.
+/// Returns the text published by the last mount-table change (see `MOUNTS_TEXT`).
 pub fn proc_mounts() -> String {
+    MOUNTS_TEXT.lock().clone()
+}
+
+/// Rebuilds the `/proc/mounts` text; the caller holds the `MOUNTS` guard.
+fn publish_mounts_text(mounts: &[Mount]) {
     use core::fmt::Write;
 
-    let mounts = MOUNTS.lock();
     let mut output = String::new();
     for mount in mounts.iter() {
         let (device, kind, options) = match (&mount.fs, &mount.source_device) {
@@ -803,7 +816,7 @@ pub fn proc_mounts() -> String {
         };
         let _ = writeln!(output, "{} {} {} {} 0 0", device, mount.prefix, kind, options);
     }
-    output
+    *MOUNTS_TEXT.lock() = output;
 }
 
 /// A per-mount device number for `st_dev` (1 + the mount's position).
