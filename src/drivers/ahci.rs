@@ -363,10 +363,10 @@ pub fn init() {
             crate::log_ok!(
                 "AHCI",
                 "Disk",
-                "{}: SATA disk at {} sectors ({})",
+                "{}: SATA disk, {} sectors ({} MiB)",
                 name,
                 disk.sector_count(),
-                base
+                disk.sector_count() as u64 * 512 / (1024 * 1024)
             );
             index += 1;
         }
