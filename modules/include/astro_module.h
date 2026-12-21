@@ -44,6 +44,10 @@ typedef struct astro_module_api {
                                      astro_pci_probe_ctx_fn probe, void *ctx);
     /* Stops the kernel with a panic screen showing the message; never returns. */
     void (*panic)(const uint8_t *message, size_t length);
+    /* Marks the device as driven by this module so no other driver binds it.
+     * False if it is unknown or already owned. pci_register* claims for you;
+     * use this when you find your hardware with pci_find instead. */
+    bool (*pci_claim)(astro_pci_address address);
 } astro_module_api;
 
 /* True if the kernel's table is large enough to contain `field`. */

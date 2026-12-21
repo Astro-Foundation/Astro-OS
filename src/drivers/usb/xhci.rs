@@ -600,6 +600,12 @@ pub fn probe(controller: &UsbController) {
         return;
     }
 
+    crate::drivers::registry::claim_bdf(
+        controller.location.bus,
+        controller.location.device,
+        controller.location.function,
+        "xhci",
+    );
     let base = vmm::map_mmio(controller.mmio_base, 0x10000);
     let cap = base as *const CapRegs;
 

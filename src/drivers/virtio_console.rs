@@ -328,6 +328,7 @@ pub fn init() {
         if let Some(c) = caps(d.address) {
             if let Some(dev) = unsafe { setup(d.address, c) } {
                 *DEV.lock() = Some(dev);
+                crate::drivers::registry::claim(d.address, "virtio-console");
                 crate::log_ok!(
                     "VirtIO Console",
                     "Init",

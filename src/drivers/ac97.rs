@@ -68,6 +68,7 @@ pub fn init() {
         outb(bm + 0x15, 0);
     }
     *AUDIO.lock() = Some(Audio { bm, bdl, buffer });
+    crate::drivers::registry::claim(a, "ac97");
     crate::log_ok!(
         "AC97",
         "Init",

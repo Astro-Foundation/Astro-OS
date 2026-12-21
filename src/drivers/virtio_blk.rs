@@ -472,6 +472,7 @@ pub fn init() {
         let disk: &'static dyn BlockDevice = Box::leak(Box::new(disk));
         let name: &'static str = Box::leak(alloc::format!("vd{}", (b'a' + index as u8) as char).into_boxed_str());
         crate::block::register_device(name, disk);
+        crate::drivers::registry::claim(a, "virtio-blk");
         log_ok!(
             "VirtIO Blk",
             "Disk",

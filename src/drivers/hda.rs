@@ -40,6 +40,7 @@ pub fn init() {
             }
             fence(Ordering::SeqCst);
             let codecs = ptr::read_volatile(mmio.add(0x0e).cast::<u16>());
+            crate::drivers::registry::claim(dev.address, "intel-hda");
             READY.store(true, Ordering::Release);
             crate::log_ok!(
                 "Intel HDA",

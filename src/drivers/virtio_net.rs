@@ -472,6 +472,7 @@ pub fn init() {
         };
         let mac = driver.mac;
         *DEVICE.lock() = Some(driver);
+        crate::drivers::registry::claim(address, "virtio-net");
         crate::log_ok!(
             "VirtIO Net",
             "Init",

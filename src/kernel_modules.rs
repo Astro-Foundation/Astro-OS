@@ -74,6 +74,11 @@ pub struct Api {
     /// kernel with a panic screen. Module code cannot be unwound, so this is
     /// what a module's `#[panic_handler]` should call.
     pub panic: extern "C" fn(*const u8, usize) -> !,
+    /// Records that the calling module now drives this PCI device, so no other
+    /// driver (built-in or module) binds it. Returns false if the device is
+    /// unknown or already owned. Modules that find their hardware with `pci_find`
+    /// should call this once they commit to it; `pci_register*` claims for you.
+    pub pci_claim: extern "C" fn(PciAddressC) -> bool,
 }
 struct Loaded {
     name: String,
@@ -85,6 +90,16 @@ static NEXT_SLOT: AtomicU64 = AtomicU64::new(0);
 /// Display driver registered by the module that is being initialised right now,
 /// so a failed `init` can withdraw it before the module's code is unmapped.
 static PENDING_DISPLAY: Mutex<Option<String>> = Mutex::new(None);
+/// Registry name of the module whose `init` is running ("module:<name>"); PCI
+/// devices a module claims are recorded under it.
+static CURRENT_OWNER: Mutex<Option<String>> = Mutex::new(None);
+
+fn current_owner() -> String {
+    CURRENT_OWNER
+        .lock()
+        .clone()
+        .unwrap_or_else(|| String::from("module:unknown"))
+}
 static API: Api = Api {
     abi_version: ABI,
     struct_size: size_of::<Api>() as u32,
@@ -102,6 +117,7 @@ static API: Api = Api {
     pci_register_ctx: api_pci_register_ctx,
     pci_register_class_ctx: api_pci_register_class_ctx,
     panic: api_panic,
+    pci_claim: api_pci_claim,
 };
 
 #[repr(C)]
@@ -217,12 +233,18 @@ fn to_c(d: &pci::PciDevice) -> PciAddressC {
         _reserved: 0,
     }
 }
-/// Offers each device to `probe` and counts the ones it claims. The device list
-/// is an owned snapshot, so no PCI lock is held while module code runs.
+/// Offers each unowned device to `probe` and counts the ones it claims. Devices
+/// another driver already owns are not offered; a device the probe accepts is
+/// recorded in the registry under the calling module. The device list is an owned
+/// snapshot, so no PCI or registry lock is held while module code runs.
 fn offer(devices: Vec<pci::PciDevice>, mut probe: impl FnMut(PciAddressC) -> bool) -> usize {
+    let owner = current_owner();
     let mut claimed = 0;
     for d in &devices {
-        if probe(to_c(d)) {
+        if crate::drivers::registry::owner(d.address).is_some() {
+            continue;
+        }
+        if probe(to_c(d)) && crate::drivers::registry::claim(d.address, &owner) {
             claimed += 1;
         }
     }
@@ -266,6 +288,14 @@ extern "C" fn api_panic(msg: *const u8, len: usize) -> ! {
             .unwrap_or("<message is not valid UTF-8>")
     };
     panic!("kernel module panicked: {}", text)
+}
+extern "C" fn api_pci_claim(a: PciAddressC) -> bool {
+    let address = pci::PciAddress {
+        bus: a.bus,
+        device: a.device,
+        function: a.function,
+    };
+    crate::drivers::registry::claim(address, &current_owner())
 }
 extern "C" fn api_map_mmio(p: u64, n: u64) -> *mut u8 {
     crate::vmm::map_mmio(p, n)
@@ -506,16 +536,20 @@ fn map_image(elf: &[u8], entry: u64, name: &str) -> Result<Loaded, &'static str>
     let entry_addr = base + (entry - min);
     let init: extern "C" fn(*const Api) -> i32 =
         unsafe { core::mem::transmute(entry_addr as usize) };
+    *CURRENT_OWNER.lock() = Some(alloc::format!("module:{}", name.replace('/', "_")));
     let status = init(&API);
     if status != 0 {
-        // The module's code is about to be unmapped: withdraw anything it
-        // registered that would keep pointing into it.
+        // The module's code is about to be unmapped: withdraw everything it
+        // registered or claimed that would keep pointing into it.
+        crate::drivers::registry::release_all(&current_owner());
+        *CURRENT_OWNER.lock() = None;
         if let Some(name) = PENDING_DISPLAY.lock().take() {
             crate::framebuffer::unregister_display(&name);
         }
         return Err("module init returned an error");
     }
     *PENDING_DISPLAY.lock() = None;
+    *CURRENT_OWNER.lock() = None;
     image.commit();
     Ok(Loaded {
         name: String::from(name),

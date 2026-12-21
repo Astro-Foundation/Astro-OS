@@ -656,6 +656,7 @@ pub fn init() {
     let height = driver.height as u64;
     let pitch = driver.pitch as u64;
     *GPU.lock() = Some(driver);
+    crate::drivers::registry::claim_bdf(location.bus, location.device, location.function, "virtio-gpu");
     crate::framebuffer::use_gpu_backing(addr, width, height, pitch);
     GPU_ACTIVE.store(true, Ordering::Release);
     crate::log_ok!(

@@ -3,6 +3,7 @@ pub mod e1000;
 pub mod net;
 pub mod nvme;
 pub mod pci;
+pub mod registry;
 pub mod ps2;
 pub mod usb;
 pub mod virtio_blk;

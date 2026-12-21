@@ -273,6 +273,10 @@ pub extern "C" fn astro_module_init(api: *const Api) -> i32 {
         MAX_HEIGHT,
         set_mode,
     );
+    if registered && api.has_pci_claim() {
+        // Record that this module drives the adapter, so no other driver binds it.
+        (api.pci_claim)(address);
+    }
     let message = Msg::start();
     if registered {
         message

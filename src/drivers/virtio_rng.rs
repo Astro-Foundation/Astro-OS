@@ -177,6 +177,7 @@ pub fn init() {
         if let Some(c) = caps(d.address) {
             if let Some(driver) = unsafe { init_one(d.address, c) } {
                 *DRIVER.lock() = Some(driver);
+                crate::drivers::registry::claim(d.address, "virtio-rng");
                 crate::log_ok!("VirtIO RNG", "Init", "entropy queue active");
                 let deadline = crate::clock::Deadline::after_ms(250);
                 let mut sample = [0u8; 32];

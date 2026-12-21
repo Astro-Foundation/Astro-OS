@@ -482,6 +482,7 @@ pub fn init() {
             );
             continue;
         };
+        crate::drivers::registry::claim_bdf(loc.bus, loc.dev, loc.fun, "nvme");
         for (nsid, capacity) in namespaces {
             let disk = NvmeDisk {
                 shared: shared.clone(),

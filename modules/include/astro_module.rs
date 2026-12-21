@@ -52,6 +52,9 @@ pub struct Api {
     pub pci_register_class_ctx: extern "C" fn(u8, u8, PciProbeCtx, *mut core::ffi::c_void) -> usize,
     /// (message, length): stops the kernel with a panic screen; never returns.
     pub panic: extern "C" fn(*const u8, usize) -> !,
+    /// (address) -> true if this module now owns the device. Fails if the device
+    /// is unknown or another driver owns it; `pci_register*` claims automatically.
+    pub pci_claim: extern "C" fn(PciAddress) -> bool,
 }
 
 impl Api {
@@ -66,6 +69,9 @@ impl Api {
     }
     pub fn has_panic(&self) -> bool {
         self.covers(core::mem::offset_of!(Api, panic) + core::mem::size_of::<usize>())
+    }
+    pub fn has_pci_claim(&self) -> bool {
+        self.covers(core::mem::offset_of!(Api, pci_claim) + core::mem::size_of::<usize>())
     }
 }
 

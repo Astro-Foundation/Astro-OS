@@ -358,6 +358,7 @@ pub fn init() {
         received: 0,
         transmitted: 0,
     });
+    crate::drivers::registry::claim_bdf(location.bus, location.device, location.function, "e1000");
     let link = if reg_read(registers, REG_STATUS) & 2 != 0 {
         "up"
     } else {

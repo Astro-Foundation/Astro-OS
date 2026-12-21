@@ -338,6 +338,7 @@ pub fn init() {
         unsafe {
             core::ptr::write_volatile(ghc, core::ptr::read_volatile(ghc) | (1 << 31));
         }
+        crate::drivers::registry::claim_bdf(loc.bus, loc.dev, loc.fun, "ahci");
         let pi = unsafe { core::ptr::read_volatile(hba.add(0x0c).cast::<u32>()) };
         for port_index in 0..32usize {
             if pi & (1 << port_index) == 0 {

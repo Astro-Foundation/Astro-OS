@@ -50,9 +50,20 @@ Appended entries so far:
   the handler formats "message at file:line" without `core::fmt` (a module cannot
   resolve `memcpy`/`memset`) and passes it to the kernel.
 
+- `pci_claim`: records that the calling module drives a PCI device, so no other
+  driver (built-in or module) binds it. Returns false if the device is unknown or
+  already owned. Use it when you find your hardware with `pci_find`;
+  `pci_register*` claims for you when your probe accepts a device.
+
+`pci_register*` only offers devices that nobody owns yet. A device a built-in driver
+(or another module) already drives is skipped without calling your probe, and a
+device your probe accepts is recorded under the name `module:<name>` in
+`/sys/bus/pci/drivers/`. See `docs/driver-registry.md` for the ownership model.
+
 If `astro_module_init` returns non-zero, or the image cannot be mapped, the loader
 unmaps the module and returns its physical pages. Anything the module registered
-that points into its code (currently the display driver) is withdrawn first.
+that points into its code (the display driver) is withdrawn first, and every PCI
+device it claimed is released.
 
 Build modules in release mode: debug builds emit calls to panic routines
 (`panic_const_add_overflow`, bounds checks, ...) that a module cannot resolve.

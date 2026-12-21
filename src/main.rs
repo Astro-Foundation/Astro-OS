@@ -166,6 +166,7 @@ unsafe extern "C" fn _start() -> ! {
     rtc::init();
 
     drivers::pci::init();
+    drivers::registry::init();
 
     drivers::ps2::init();
     drivers::usb::init();
@@ -194,6 +195,7 @@ unsafe extern "C" fn _start() -> ! {
     initramfs::init();
     initramfs::self_test();
     kernel_modules::init();
+    drivers::registry::self_test();
     framebuffer::display_self_test();
     vfs::init();
     vfs::automount_disks();
