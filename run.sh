@@ -6,6 +6,9 @@
 #   FEATURES=debug-logs ./run.sh  also show log_debug! output
 #   VIDEO=virtio ./run.sh         use virtio-gpu instead of the standard VGA
 #   QEMU_DEVICE_PROFILE=virtio ./run.sh  boot with only the VirtIO test devices
+#   QEMU_DEVICE_PROFILE=desktop ./run.sh  e1000 net + SATA/VirtIO/NVMe disks + Intel HDA sound
+#   AUDIO_BACKEND=pa ./run.sh     host audio for the desktop profile (pipewire, pa, alsa, none;
+#                                 default: pipewire, or none when HEADLESS=1)
 #   HEADLESS=1 ./run.sh           no window (serial output only)
 #   QEMU_EXTRA="-m 2G" ./run.sh   extra QEMU arguments
 #   QEMU_WRAPPER="timeout 60" ./run.sh   run QEMU under a wrapper command
@@ -142,7 +145,36 @@ if [ ! -f disk2.img ]; then
     fi
 fi
 
+# Third scratch disk, attached to the Q35 SATA (AHCI) controller by the desktop
+# profile. Each image is used by exactly one device (QEMU locks image files).
+if [ ! -f disk3.img ]; then
+    truncate -s 128M disk3.img
+    if command -v mkfs.fat >/dev/null 2>&1; then
+        mkfs.fat -F 32 disk3.img >/dev/null
+    fi
+fi
+
+# Host audio backend for profiles with Intel HDA sound.
+if [ -z "${AUDIO_BACKEND:-}" ]; then
+    if [ -n "$HEADLESS" ]; then AUDIO_BACKEND=none; else AUDIO_BACKEND=pipewire; fi
+fi
+
 case "$QEMU_DEVICE_PROFILE" in
+    desktop)
+        # Everything the drivers support that is useful day to day: networking,
+        # three kinds of disk and sound. /disk is the first FAT32 volume found.
+        VIDEO_ARGS=(-vga std)
+        DEVICE_ARGS=(
+            -netdev user,id=net0 -device e1000,netdev=net0
+            -drive file=disk3.img,if=ide,format=raw
+            -drive file=disk2.img,if=none,id=vblk,format=raw
+            -device virtio-blk-pci,drive=vblk
+            -drive file=disk.img,if=none,id=nvm,format=raw
+            -device nvme,serial=astroos0,drive=nvm
+            -audiodev "$AUDIO_BACKEND,id=snd0"
+            -device intel-hda -device hda-duplex,audiodev=snd0
+        )
+        ;;
     full)
         case "$VIDEO" in
             std)    VIDEO_ARGS=(-vga std) ;;
@@ -220,7 +252,7 @@ case "$QEMU_DEVICE_PROFILE" in
         VIDEO_ARGS=(-vga std)
         DEVICE_ARGS=()
         ;;
-    *) echo "QEMU_DEVICE_PROFILE must be full, virtio, e1000, e1000e, virtio-net, virtio-rng, virtio-input, virtio-console, modules, rtl8139, hda, nvme, usb-storage, ahci, ac97, or usb-hid" >&2; exit 2 ;;
+    *) echo "QEMU_DEVICE_PROFILE must be full, desktop, virtio, e1000, e1000e, virtio-net, virtio-rng, virtio-input, virtio-console, modules, rtl8139, hda, nvme, usb-storage, ahci, ac97, or usb-hid" >&2; exit 2 ;;
 esac
 
 DISPLAY_ARGS=()
