@@ -256,14 +256,36 @@ pub fn self_test() {
     let self_ok = crate::vfs::read_at("/proc/self/status", 0, &mut buffer)
         .map(|n| buffer[..n].starts_with(b"Name:"))
         .unwrap_or(false);
-    if meminfo_ok && uptime_ok && listing_ok && self_ok {
-        crate::log_ok!("Procfs", "SelfTest", "/proc/meminfo, uptime, self/status and directory listing verified");
+    // /proc/mounts is built from the mount table while the VFS already holds it, so
+    // reading it through every VFS entry point guards against a self-deadlock (a
+    // regression here hangs the boot right at this line).
+    let mut mounts_buffer = [0u8; 1024];
+    let mounts_ok = crate::vfs::read_at("/proc/mounts", 0, &mut mounts_buffer)
+        .map(|n| {
+            let text = &mounts_buffer[..n];
+            text.starts_with(b"rootfs / rootfs ")
+                && text.windows(12).any(|w| w == b" /proc proc ")
+        })
+        .unwrap_or(false)
+        && crate::vfs::stat("/proc/mounts")
+            .map(|s| !s.is_dir && s.size > 0)
+            .unwrap_or(false)
+        && crate::vfs::file_size("/proc/mounts").map(|n| n > 0).unwrap_or(false)
+        && crate::vfs::read_at("/proc/self/mounts", 0, &mut mounts_buffer)
+            .map(|n| n > 0)
+            .unwrap_or(false);
+    if meminfo_ok && uptime_ok && listing_ok && self_ok && mounts_ok {
+        crate::log_ok!(
+            "Procfs",
+            "SelfTest",
+            "/proc/meminfo, uptime, mounts, self/status and directory listing verified"
+        );
     } else {
         crate::log_fail!(
             "Procfs",
             "SelfTest",
-            "meminfo={} uptime={} listing={} self={}",
-            meminfo_ok, uptime_ok, listing_ok, self_ok
+            "meminfo={} uptime={} listing={} self={} mounts={}",
+            meminfo_ok, uptime_ok, listing_ok, self_ok, mounts_ok
         );
     }
 }
