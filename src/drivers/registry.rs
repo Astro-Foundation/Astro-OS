@@ -196,6 +196,15 @@ impl State {
 
 static STATE: IrqMutex<State> = IrqMutex::new(State::new());
 
+/// Set while the self-test deliberately provokes failures (a failing probe, a
+/// refused claim). Those outcomes are the point of the test, so they are logged
+/// as expected instead of as FAIL; real failures elsewhere still log FAIL.
+static EXPECTING_FAILURES: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
+fn expecting_failures() -> bool {
+    EXPECTING_FAILURES.load(core::sync::atomic::Ordering::Relaxed)
+}
+
 /// Locks the state, loading the device list from the PCI layer first if that has
 /// not happened yet. The (possibly slow) bus walk happens without the lock held.
 fn lock_state() -> IrqMutexGuard<'static, State> {
@@ -325,6 +334,16 @@ fn try_probe(address: PciAddress, id: u32, ops: &'static dyn Driver) -> Attempt 
     match (&attempt, &result) {
         (Attempt::Bound, _) => {
             crate::log_ok!("Registry", "Bind", "{} -> {}", format_slot(address), ops.name());
+        }
+        (_, Err(ProbeError::Failed(why))) if expecting_failures() => {
+            crate::log_ok!(
+                "Registry",
+                "Probe",
+                "{} failed to bind {}: {} (expected, self-test)",
+                ops.name(),
+                format_slot(address),
+                why
+            );
         }
         (_, Err(ProbeError::Failed(why))) => {
             crate::log_fail!(
@@ -500,17 +519,22 @@ pub fn claim(address: PciAddress, driver: &str) -> bool {
         (ok, owner)
     };
     if !ok {
-        crate::log_fail!(
-            "Registry",
-            "Claim",
-            "{} wants {} but {}",
-            driver,
-            format_slot(address),
-            match owner {
-                Some(name) => format!("{} already owns it", name),
-                None => String::from("it is busy"),
-            }
-        );
+        let why = match owner {
+            Some(name) => format!("{} already owns it", name),
+            None => String::from("it is busy"),
+        };
+        if expecting_failures() {
+            crate::log_ok!(
+                "Registry",
+                "Claim",
+                "{} wants {} but {} (expected, self-test)",
+                driver,
+                format_slot(address),
+                why
+            );
+        } else {
+            crate::log_fail!("Registry", "Claim", "{} wants {} but {}", driver, format_slot(address), why);
+        }
     }
     ok
 }
@@ -857,6 +881,7 @@ pub fn self_test() {
         let b = test_driver("selftest-b", v, d, Verdict::Accept);
         let z = test_driver("selftest-z", v, d, Verdict::Decline);
 
+        EXPECTING_FAILURES.store(true, Ordering::Relaxed);
         check!("failing probe binds nothing", register_driver(f) == Ok(0));
         check!("failing probe was tried", f.probes.load(Ordering::Relaxed) as usize == n);
         check!("failed probe leaves device unowned", owner(address).is_none());
@@ -887,6 +912,7 @@ pub fn self_test() {
         let _ = unregister_driver("selftest-b");
         let _ = unregister_driver("selftest-f");
         let _ = unregister_driver("selftest-z");
+        EXPECTING_FAILURES.store(false, Ordering::Relaxed);
         check!("clean finish", owner(address).is_none() && drivers().iter().all(|x| !x.name.starts_with("selftest-")));
         true
     } else {
