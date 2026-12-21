@@ -269,6 +269,9 @@ pub const SYS_DUP3: u64 = 292;
 pub const SYS_PRLIMIT64: u64 = 302;
 pub const SYS_EXIT: u64 = 60;
 pub const SYS_PIPE_LINUX: u64 = 22;
+/// Linux `sync()` and `syncfs(fd)`; the older AstroOS-private `SYS_SYNC` stays valid.
+pub const SYS_SYNC_LINUX: u64 = 162;
+pub const SYS_SYNCFS: u64 = 306;
 pub const SYS_CLONE: u64 = 56;
 pub const SYS_FORK: u64 = 57;
 pub const SYS_VFORK: u64 = 58;
@@ -5102,7 +5105,7 @@ extern "C" fn syscall_dispatch(frame: &mut SyscallFrame) {
         SYS_LIST_MOUNTS => frame.rax = sys_list_mounts(frame.rdi, frame.rsi),
         SYS_MKDIR => frame.rax = sys_path_mutation(frame.rdi, frame.rsi, true),
         SYS_REMOVE => frame.rax = sys_path_mutation(frame.rdi, frame.rsi, false),
-        SYS_SYNC => frame.rax = sys_sync(),
+        SYS_SYNC | SYS_SYNC_LINUX | SYS_SYNCFS => frame.rax = sys_sync(),
         SYS_MOUNT => frame.rax = sys_mount(frame.rdi, frame.rsi),
         SYS_ALLOC_PAGES => frame.rax = sys_alloc_pages(frame.rdi),
         SYS_FREE_PAGES => frame.rax = sys_free_pages(frame.rdi, frame.rsi),
