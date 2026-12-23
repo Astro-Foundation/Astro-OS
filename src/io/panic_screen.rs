@@ -255,6 +255,8 @@ where
         let _ = write!(output.console, "\x1b[0m");
     }
 
+    crate::drivers::panic_reported();
+
     loop {
         if crate::drivers::ps2::try_read_byte().is_some_and(|key| key == b'r' || key == b'R') {
             crate::power::reboot();

@@ -45,7 +45,7 @@ pub fn init_registered() {
             crate::log_fail!("Drivers", "Init", "duplicate driver name {}", driver.name());
         }
     }
-    pcspeaker::beep(880, 1000);
+    pcspeaker::beep(880, 80);
 }
 
 fn service() {
@@ -59,6 +59,10 @@ fn service() {
 pub fn panic_notify() {
     // Stop the watchdog so it cannot reboot away the crash report.
     i6300esb::disarm();
+}
+
+/// Called once the panic screen has been drawn.
+pub fn panic_reported() {
     pcspeaker::panic_beeps();
     pvpanic::notify();
 }
