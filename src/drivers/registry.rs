@@ -149,6 +149,10 @@ pub trait Driver: Sync {
     fn probe(&self, device: &PciDevice) -> Result<(), ProbeError>;
     /// Called when a bound device disappears or the driver is unregistered.
     fn remove(&self, _device: &PciDevice) {}
+    /// Periodic work, run about once a second by the `driver-service` thread
+    /// while the driver owns at least one device. No registry lock is held, but
+    /// all drivers share the thread, so do not block for long.
+    fn poll(&self) {}
 }
 
 // ---------------------------------------------------------------------------
@@ -474,6 +478,21 @@ pub fn unregister_driver(name: &str) -> bool {
         offer_device(dev.address);
     }
     true
+}
+
+/// Calls [`Driver::poll`] on every registered driver that owns a device.
+pub fn poll_all() {
+    let active: Vec<&'static dyn Driver> = {
+        let s = lock_state();
+        s.drivers
+            .iter()
+            .filter(|d| s.devices.iter().any(|x| x.binding == Binding::Bound(d.id)))
+            .filter_map(|d| d.ops)
+            .collect()
+    };
+    for ops in active {
+        ops.poll();
+    }
 }
 
 // ---------------------------------------------------------------------------

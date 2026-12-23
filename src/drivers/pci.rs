@@ -37,6 +37,14 @@ unsafe fn inl(port: u16) -> u32 {
     value
 }
 
+unsafe fn outw(port: u16, value: u16) {
+    core::arch::asm!("out dx, ax", in("dx") port, in("ax") value, options(nomem, nostack, preserves_flags));
+}
+
+unsafe fn outb(port: u16, value: u8) {
+    core::arch::asm!("out dx, al", in("dx") port, in("al") value, options(nomem, nostack, preserves_flags));
+}
+
 fn config_address(a: PciAddress, offset: u8) -> u32 {
     (1 << 31)
         | ((a.bus as u32) << 16)
@@ -56,6 +64,22 @@ pub fn write32(a: PciAddress, offset: u8, value: u32) {
     unsafe {
         outl(CONFIG_ADDRESS, config_address(a, offset));
         outl(CONFIG_DATA, value);
+    }
+}
+
+/// A real 8-bit config write. Some devices (i6300ESB) ignore wider accesses.
+pub fn write8(a: PciAddress, offset: u8, value: u8) {
+    unsafe {
+        outl(CONFIG_ADDRESS, config_address(a, offset));
+        outb(CONFIG_DATA + (offset & 3) as u16, value);
+    }
+}
+
+/// A real 16-bit config write ([`write16`] does a 32-bit read-modify-write).
+pub fn write16_narrow(a: PciAddress, offset: u8, value: u16) {
+    unsafe {
+        outl(CONFIG_ADDRESS, config_address(a, offset));
+        outw(CONFIG_DATA + (offset & 2) as u16, value);
     }
 }
 
@@ -336,6 +360,8 @@ const DEVICES: &[(u16, u16, &str)] = &[
     (0x1af4, 0x1052, "virtio-input"),
     (0x1af4, 0x1053, "virtio-vsock"),
     // QEMU devices
+    (0x8086, 0x25ab, "6300ESB watchdog"),
+    (0x1b36, 0x0011, "pvpanic"),
     (0x1b36, 0x0001, "PCI-PCI bridge"),
     (0x1b36, 0x0008, "Q35 PCIe host bridge"),
     (0x1b36, 0x000c, "PCIe root port"),

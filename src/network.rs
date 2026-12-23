@@ -1,3 +1,4 @@
+use alloc::vec::Vec;
 use alloc::vec;
 use core::sync::atomic::{AtomicU32, Ordering};
 use spin::Mutex;
@@ -701,6 +702,73 @@ pub fn ping(destination: [u8; 4], timeout_ms: u64) -> Result<Option<u64>, crate:
             crate::scheduler::yield_now();
         }
     }
+}
+
+/// Sends a raw ICMP message (the caller supplies the ICMP header and payload) to `destination`.
+pub fn icmp_send(destination: [u8; 4], icmp: &[u8]) -> Result<usize, crate::drivers::e1000::Error> {
+    let cfg = config();
+    if cfg.configured == 0 { return Err(crate::drivers::e1000::Error::NoDevice); }
+    if destination == [0; 4] || icmp.len() < 8 || icmp.len() > 1472 { return Err(crate::drivers::e1000::Error::InvalidFrame); }
+    let same_subnet = (0..4).all(|i| (cfg.address[i] & cfg.netmask[i]) == (destination[i] & cfg.netmask[i]));
+    let next_hop = if same_subnet { destination } else { cfg.gateway };
+    let destination_mac = resolve_mac(next_hop)?;
+    let mut packet = vec![0u8; 20 + icmp.len()];
+    packet[0] = 0x45;
+    let packet_len = packet.len() as u16;
+    packet[2..4].copy_from_slice(&packet_len.to_be_bytes());
+    packet[4..6].copy_from_slice(&NEXT_XID.fetch_add(1, Ordering::Relaxed).to_be_bytes()[2..]);
+    packet[8] = 64;
+    packet[9] = 1;
+    packet[12..16].copy_from_slice(&cfg.address);
+    packet[16..20].copy_from_slice(&destination);
+    let ip_sum = checksum(&packet[..20]);
+    packet[10..12].copy_from_slice(&ip_sum.to_be_bytes());
+    packet[20..].copy_from_slice(icmp);
+    ethernet(0x0800, destination_mac, &packet)?;
+    Ok(icmp.len())
+}
+
+/// Takes one received ICMP packet addressed to this machine from the network card and
+/// copies the whole IP packet (header included, like a raw socket) into `output`.
+/// Returns its length, or `None` when the next frame is not for us.
+pub fn icmp_receive(output: &mut [u8]) -> Result<Option<usize>, crate::drivers::e1000::Error> {
+    let mut frame = [0u8; 1518];
+    let Some(length) = crate::drivers::net::receive(&mut frame)? else { return Ok(None); };
+    if length >= 14 && frame[12..14] == [8, 6] { send_arp_reply(&frame[..length]); return Ok(None); }
+    if length < 42 || frame[12..14] != [8, 0] || frame[23] != 1 { return Ok(None); }
+    let ihl = (frame[14] as usize & 15) * 4;
+    let total = u16::from_be_bytes([frame[16], frame[17]]) as usize;
+    if ihl < 20 || total < ihl + 8 || 14 + total > length || checksum(&frame[14..14 + ihl]) != 0 { return Ok(None); }
+    if u16::from_be_bytes([frame[20], frame[21]]) & 0x3fff != 0 { return Ok(None); }
+    let destination_ip: [u8; 4] = frame[30..34].try_into().unwrap();
+    if destination_ip != config().address && destination_ip != BROADCAST_IP { return Ok(None); }
+    if total > output.len() { return Ok(None); }
+    output[..total].copy_from_slice(&frame[14..14 + total]);
+    Ok(Some(total))
+}
+
+/// Builds the IP packet a machine would answer an ICMP echo request to `address` with
+/// (used for pings to ourselves). Returns `None` when `icmp` is not an echo request.
+pub fn icmp_loopback_reply(address: [u8; 4], icmp: &[u8]) -> Option<Vec<u8>> {
+    if icmp.len() < 8 || icmp[0] != 8 { return None; }
+    let mut packet = vec![0u8; 20 + icmp.len()];
+    packet[0] = 0x45;
+    let packet_len = packet.len() as u16;
+    packet[2..4].copy_from_slice(&packet_len.to_be_bytes());
+    packet[4..6].copy_from_slice(&NEXT_XID.fetch_add(1, Ordering::Relaxed).to_be_bytes()[2..]);
+    packet[8] = 64;
+    packet[9] = 1;
+    packet[12..16].copy_from_slice(&address);
+    packet[16..20].copy_from_slice(&address);
+    let ip_sum = checksum(&packet[..20]);
+    packet[10..12].copy_from_slice(&ip_sum.to_be_bytes());
+    packet[20..].copy_from_slice(icmp);
+    packet[20] = 0; // echo reply
+    packet[22] = 0;
+    packet[23] = 0;
+    let icmp_sum = checksum(&packet[20..]);
+    packet[22..24].copy_from_slice(&icmp_sum.to_be_bytes());
+    Some(packet)
 }
 
 fn dhcp_message(info: &crate::drivers::e1000::NetworkInfo, xid: u32, message: u8, requested: Option<([u8; 4], [u8; 4])>) -> [u8; 300] {

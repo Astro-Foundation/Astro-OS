@@ -15,7 +15,9 @@ use core::fmt::Write;
 
 use crate::{heap, pit, pmm, process, scheduler};
 
-const FILES: [&str; 5] = ["cpuinfo", "meminfo", "mounts", "uptime", "version"];
+const FILES: [&str; 7] = [
+    "cpuinfo", "cputemp", "meminfo", "memory-modules", "mounts", "uptime", "version",
+];
 const PID_FILES: [&str; 5] = ["comm", "exe", "maps", "mounts", "status"];
 
 pub enum Node {
@@ -46,6 +48,11 @@ pub fn lookup(inner: &str) -> Option<Node> {
         None => match path.as_str() {
             "cpuinfo" => Some(Node::File(cpuinfo())),
             "meminfo" => Some(Node::File(meminfo())),
+            "cputemp" => Some(Node::File(match crate::drivers::cputemp::read() {
+                Some(c) => format!("{} C\n", c),
+                None => String::from("unavailable\n"),
+            })),
+            "memory-modules" => Some(Node::File(crate::drivers::i801_smbus::report())),
             "mounts" => Some(Node::File(crate::vfs::proc_mounts())),
             "uptime" => Some(Node::File(uptime())),
             "version" => Some(Node::File(version())),

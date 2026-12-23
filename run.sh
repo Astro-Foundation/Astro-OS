@@ -7,6 +7,7 @@
 #   VIDEO=virtio ./run.sh         use virtio-gpu instead of the standard VGA
 #   QEMU_DEVICE_PROFILE=virtio ./run.sh  boot with only the VirtIO test devices
 #   QEMU_DEVICE_PROFILE=desktop ./run.sh  e1000 net + SATA/VirtIO/NVMe disks + Intel HDA sound
+#   QEMU_DEVICE_PROFILE=drivers ./run.sh  pvpanic, i6300esb watchdog, virtio-balloon
 #   AUDIO_BACKEND=pa ./run.sh     host audio for the desktop profile (pipewire, pa, alsa, none;
 #                                 default: pipewire, or none when HEADLESS=1)
 #   HEADLESS=1 ./run.sh           no window (serial output only)
@@ -248,11 +249,16 @@ case "$QEMU_DEVICE_PROFILE" in
         VIDEO_ARGS=(-vga std)
         DEVICE_ARGS=(-device AC97)
         ;;
+    drivers)
+        # pvpanic, hardware watchdog and balloon (see docs/driver-registry.md).
+        VIDEO_ARGS=(-vga std)
+        DEVICE_ARGS=(-device pvpanic-pci -device i6300esb -device virtio-balloon-pci)
+        ;;
     usb-hid)
         VIDEO_ARGS=(-vga std)
         DEVICE_ARGS=()
         ;;
-    *) echo "QEMU_DEVICE_PROFILE must be full, desktop, virtio, e1000, e1000e, virtio-net, virtio-rng, virtio-input, virtio-console, modules, rtl8139, hda, nvme, usb-storage, ahci, ac97, or usb-hid" >&2; exit 2 ;;
+    *) echo "QEMU_DEVICE_PROFILE must be full, desktop, virtio, e1000, e1000e, virtio-net, virtio-rng, virtio-input, virtio-console, modules, rtl8139, hda, nvme, usb-storage, ahci, ac97, drivers, or usb-hid" >&2; exit 2 ;;
 esac
 
 DISPLAY_ARGS=()

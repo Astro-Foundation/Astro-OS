@@ -181,6 +181,10 @@ unsafe extern "C" fn _start() -> ! {
     drivers::hda::init();
     drivers::ac97::init();
     drivers::e1000::init();
+    // Registered early (not in init_registered) so DHCP below can use it.
+    if drivers::registry::register_driver(&drivers::rtl8168::DRIVER).is_err() {
+        log_fail!("RTL8168", "Init", "driver name already taken");
+    }
 
     scheduler::init();
     scheduler::self_test();
@@ -191,6 +195,22 @@ unsafe extern "C" fn _start() -> ! {
     syscall::self_test();
 
     vmm::address_space_self_test();
+
+    // Configure the network (address, gateway, DNS) once the scheduler can yield.
+    if drivers::net::info().is_ok() {
+        match network::dhcp() {
+            Ok(cfg) => log_ok!(
+                "DHCP",
+                "Lease",
+                "{}.{}.{}.{}/{}.{}.{}.{} gateway {}.{}.{}.{} dns {}.{}.{}.{}",
+                cfg.address[0], cfg.address[1], cfg.address[2], cfg.address[3],
+                cfg.netmask[0], cfg.netmask[1], cfg.netmask[2], cfg.netmask[3],
+                cfg.gateway[0], cfg.gateway[1], cfg.gateway[2], cfg.gateway[3],
+                cfg.dns_server[0], cfg.dns_server[1], cfg.dns_server[2], cfg.dns_server[3]
+            ),
+            Err(_) => log_fail!("DHCP", "Lease", "No DHCP lease obtained; network stays unconfigured"),
+        }
+    }
 
     initramfs::init();
     initramfs::self_test();
@@ -208,6 +228,7 @@ unsafe extern "C" fn _start() -> ! {
         log_fail!("USB", "Service", "Could not start USB polling worker");
     }
     watchdog::init();
+    drivers::init_registered();
 
     tty::self_test();
     tty::init();

@@ -11,6 +11,10 @@
 //!   has a single TCP connection: one external stream socket at a time, client
 //!   side only. UDP can be sent to other hosts; received UDP packets cannot be
 //!   told apart by port, so they go to whichever external-bound socket asks.
+//! * **AF_INET `SOCK_RAW` with `IPPROTO_ICMP`** (what `ping` uses): the program sends ICMP
+//!   messages, the kernel adds the IP header, and received ICMP packets (IP header
+//!   included) are queued on every raw ICMP socket. Pings to this machine are
+//!   answered inside the kernel.
 //! * AF_INET6 and other families return `EAFNOSUPPORT`.
 //!
 //! Descriptors are reference counted like pipes (`dup`, `fork`, `close`).
@@ -32,6 +36,8 @@ const AF_INET: u64 = 2;
 
 const SOCK_STREAM: u64 = 1;
 const SOCK_DGRAM: u64 = 2;
+const SOCK_RAW: u64 = 3;
+const IPPROTO_ICMP: u64 = 1;
 const SOCK_NONBLOCK: u64 = 0o4000;
 const SOCK_CLOEXEC: u64 = 0o2000000;
 
@@ -359,10 +365,12 @@ pub fn sys_socket(domain: u64, ty: u64, protocol: u64) -> u64 {
     }
     match kind {
         SOCK_STREAM | SOCK_DGRAM => {}
+        SOCK_RAW if domain == AF_INET => {}
         3 | 5 | 6 | 10 => return errno(ESOCKTNOSUPPORT),
         _ => return errno(EINVAL),
     }
     let protocol_ok = match (domain, kind, protocol) {
+        (AF_INET, SOCK_RAW, p) => p == IPPROTO_ICMP,
         (_, _, 0) => true,
         (AF_INET, SOCK_STREAM, 6) | (AF_INET, SOCK_DGRAM, 17) => true,
         _ => false,
@@ -883,10 +891,44 @@ fn send_dgram(id: u64, i: &Info, data: &[u8], dest: Option<Addr>) -> u64 {
     }
 }
 
+/// Raw ICMP socket send: `data` is an ICMP message, the kernel supplies the IP header.
+fn send_raw(id: u64, i: &Info, data: &[u8], dest: Option<Addr>) -> u64 {
+    let _ = id;
+    if data.len() < 8 {
+        return errno(EINVAL);
+    }
+    if data.len() > 1472 {
+        return errno(EMSGSIZE);
+    }
+    let Some(Addr::Inet(ip, _)) = dest.or_else(|| i.remote.clone()) else {
+        return errno(EDESTADDRREQ);
+    };
+    if is_local_ip(&ip) {
+        let address = if ip == [0; 4] { [127, 0, 0, 1] } else { ip };
+        if let Some(reply) = crate::network::icmp_loopback_reply(address, data) {
+            let from = Addr::Inet([reply[12], reply[13], reply[14], reply[15]], 0);
+            let mut socks = SOCKETS.lock();
+            for s in socks.iter_mut().filter(|s| s.ty == SOCK_RAW) {
+                if s.msgs.len() < DGRAM_QUEUE {
+                    s.msgs.push_back((Some(from.clone()), reply.clone()));
+                }
+            }
+        }
+        return data.len() as u64;
+    }
+    match crate::network::icmp_send(ip, data) {
+        Ok(count) => count as u64,
+        Err(error) => map_net_error(error),
+    }
+}
+
 /// Sends `data` on socket `id`; `dest` is the address for unconnected datagrams.
 fn send_to(id: u64, data: &[u8], dest: Option<Addr>, flags: u64) -> u64 {
     let i = match info(id) { Ok(i) => i, Err(e) => return e };
     let nonblock = i.nonblock || flags & MSG_DONTWAIT != 0;
+    if i.ty == SOCK_RAW {
+        return send_raw(id, &i, data, dest);
+    }
     if i.ty == SOCK_DGRAM {
         return send_dgram(id, &i, data, dest);
     }
@@ -963,13 +1005,17 @@ fn recv_stream(id: u64, max: usize, peek: bool, nonblock: bool, deadline: Option
 
 /// Moves a UDP packet from the network card into an externally bound socket.
 fn pump_udp(id: u64) {
-    let bound_external = {
+    let (ty, bound_external) = {
         let mut socks = SOCKETS.lock();
         match find(&mut socks, id) {
-            Some(s) => s.ty == SOCK_DGRAM && matches!(&s.local, Some(Addr::Inet(ip, _)) if ip[0] != 127),
-            None => false,
+            Some(s) => (s.ty, s.ty == SOCK_DGRAM && matches!(&s.local, Some(Addr::Inet(ip, _)) if ip[0] != 127)),
+            None => (0, false),
         }
     };
+    if ty == SOCK_RAW {
+        pump_raw();
+        return;
+    }
     if !bound_external {
         return;
     }
@@ -979,6 +1025,20 @@ fn pump_udp(id: u64) {
         if let Some(s) = find(&mut socks, id) {
             if s.msgs.len() < DGRAM_QUEUE {
                 s.msgs.push_back((Some(Addr::Inet(ip, port)), buffer[..count].to_vec()));
+            }
+        }
+    }
+}
+
+/// Moves an ICMP packet from the network card into every raw ICMP socket.
+fn pump_raw() {
+    let mut buffer = [0u8; 1500];
+    if let Ok(Some(count)) = crate::network::icmp_receive(&mut buffer) {
+        let from = Addr::Inet([buffer[12], buffer[13], buffer[14], buffer[15]], 0);
+        let mut socks = SOCKETS.lock();
+        for s in socks.iter_mut().filter(|s| s.ty == SOCK_RAW) {
+            if s.msgs.len() < DGRAM_QUEUE {
+                s.msgs.push_back((Some(from.clone()), buffer[..count].to_vec()));
             }
         }
     }
@@ -1006,7 +1066,7 @@ fn recv_from(id: u64, max: usize, flags: u64) -> Result<Received, u64> {
     let nonblock = i.nonblock || flags & MSG_DONTWAIT != 0;
     let peek = flags & MSG_PEEK != 0;
     let deadline = deadline_for(id, true);
-    if i.ty == SOCK_DGRAM {
+    if i.ty == SOCK_DGRAM || i.ty == SOCK_RAW {
         return recv_dgram(id, max, peek, nonblock, deadline);
     }
     if max == 0 {
@@ -1328,7 +1388,7 @@ pub fn sys_getsockopt(fd: u64, level: u64, name: u64, value: u64, len_ptr: u64) 
                 SO_ERROR => int(0),
                 SO_ACCEPTCONN => int((s.state == State::Listening) as i32),
                 SO_DOMAIN => int(s.family as i32),
-                SO_PROTOCOL => int(match (s.family, s.ty) { (AF_INET, SOCK_STREAM) => 6, (AF_INET, _) => 17, _ => 0 }),
+                SO_PROTOCOL => int(match (s.family, s.ty) { (AF_INET, SOCK_STREAM) => 6, (AF_INET, SOCK_RAW) => 1, (AF_INET, _) => 17, _ => 0 }),
                 SO_SNDBUF | SO_RCVBUF => int(stored.unwrap_or(DEFAULT_BUFFER)),
                 SO_LINGER => alloc::vec![0u8; 8],
                 SO_PEERCRED => {
@@ -1374,7 +1434,7 @@ pub fn is_nonblock(id: u64) -> bool {
 pub fn pending_bytes(id: u64) -> usize {
     let mut socks = SOCKETS.lock();
     match find(&mut socks, id) {
-        Some(s) if s.ty == SOCK_DGRAM => s.msgs.front().map_or(0, |m| m.1.len()),
+        Some(s) if s.ty == SOCK_DGRAM || s.ty == SOCK_RAW => s.msgs.front().map_or(0, |m| m.1.len()),
         Some(s) => s.rx.len(),
         None => 0,
     }
@@ -1402,7 +1462,7 @@ pub fn poll_state(id: u64) -> PollState {
             hangup: status.failed || (status.peer_closed && status.available == 0),
         };
     }
-    if ty == SOCK_DGRAM {
+    if ty == SOCK_DGRAM || ty == SOCK_RAW {
         pump_udp(id);
     }
     let mut socks = SOCKETS.lock();
@@ -1412,7 +1472,7 @@ pub fn poll_state(id: u64) -> PollState {
     if s.state == State::Listening {
         return PollState { readable: !s.queue.is_empty(), writable: false, hangup: false };
     }
-    if s.ty == SOCK_DGRAM {
+    if s.ty == SOCK_DGRAM || s.ty == SOCK_RAW {
         return PollState { readable: !s.msgs.is_empty(), writable: true, hangup: false };
     }
     if s.state == State::Fresh {

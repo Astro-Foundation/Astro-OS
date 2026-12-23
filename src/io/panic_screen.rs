@@ -204,6 +204,7 @@ where
 {
     crate::idt::disable_interrupts();
     force_unlock_all();
+    crate::drivers::panic_notify();
 
     // Keep diagnostics available when booted without a working framebuffer.
     let mut serial = crate::serial::SERIAL1.lock();

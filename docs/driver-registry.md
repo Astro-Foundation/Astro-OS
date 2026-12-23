@@ -35,6 +35,15 @@ at the point where they commit to a device. They are never probed, but the claim
 what keeps a module from binding the same hardware. `claim` returns false if someone
 else owns the device; `release` / `release_all` give devices back.
 
+## Adding a registered driver
+
+Add the file to `src/drivers/`, implement `Driver`, and list its static in
+`drivers::init_registered()`. Override `poll()` for periodic work (about once a
+second, on the shared `driver-service` thread). Current users: `pvpanic`,
+`i6300esb`, `virtio-balloon`, `i801-smbus` and `rtl8168` (registered in
+`main.rs`, before DHCP), plus `amd-smbus`. The PC speaker is not a PCI
+device and is called directly.
+
 ## Rules
 
 * **Exclusive.** Ownership is decided under one lock. A device being probed is marked
